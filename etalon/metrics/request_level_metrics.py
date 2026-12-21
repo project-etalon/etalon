@@ -1,6 +1,6 @@
 import json
 import os
-from typing import List
+from typing import List, Tuple
 
 from etalon.config.config import DeadlineConfig, PrefillProfilerConfig
 from etalon.metrics.metric_utils import (
@@ -43,7 +43,17 @@ class RequestLevelMetrics:
         self.deadline_miss_rate: List[float] = []
         self.min_tbt_deadline_to_meet: List[float] = []
 
-    def put(self, request_metrics: RequestMetrics):
+    def put(self, request_metrics: RequestMetrics) -> Tuple[int, int]:
+        """Record one request and return missed and total deadlines for aggregation."""
+        ttft_deadline = self.ttft_deadline
+
+        if self.use_predictions_for_ttft:
+            assert self.prefill_predictions is not None, "Predictions are not available"
+            ttft_deadline = (
+                self.prefill_predictions[request_metrics.num_prompt_tokens]
+                + self.ttft_slack
+            )
+
         self.request_dispatched_at.append(request_metrics.request_dispatched_at)
         self.num_prompt_tokens.append(request_metrics.num_prompt_tokens)
         self.num_output_tokens.append(request_metrics.num_output_tokens)
@@ -57,19 +67,12 @@ class RequestLevelMetrics:
         )
         self.output_throughput.append(request_metrics.output_throughput)
 
-        ttft_deadline = self.ttft_deadline
-
-        if self.use_predictions_for_ttft:
-            assert self.prefill_predictions is not None, "Predictions are not available"
-            ttft_deadline = (
-                self.prefill_predictions[request_metrics.num_total_tokens]
-                + self.ttft_slack
+        deadline_miss_rate, missed_deadlines, total_deadlines = (
+            get_request_level_deadline_miss_rate(
+                inter_token_times=request_metrics.inter_token_times,
+                ttft_deadline=ttft_deadline,
+                tbt_deadline=self.tbt_deadline,
             )
-
-        deadline_miss_rate, _, _ = get_request_level_deadline_miss_rate(
-            inter_token_times=request_metrics.inter_token_times,
-            ttft_deadline=ttft_deadline,
-            tbt_deadline=self.tbt_deadline,
         )
         self.deadline_miss_rate.append(deadline_miss_rate)
         min_tbt_deadline_to_meet = find_min_tbt_deadline_to_meet(
@@ -78,6 +81,8 @@ class RequestLevelMetrics:
             target_deadline_miss_rate=self.target_deadline_miss_rate,
         )
         self.min_tbt_deadline_to_meet.append(min_tbt_deadline_to_meet)
+
+        return missed_deadlines, total_deadlines
 
     def to_dict(self):
         return {

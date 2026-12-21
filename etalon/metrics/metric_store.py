@@ -10,9 +10,7 @@ from etalon.config.config import DeadlineConfig, MetricsConfig, PrefillProfilerC
 from etalon.logger import init_logger
 from etalon.metrics.cdf_sketch import CDFSketch
 from etalon.metrics.metric_utils import (
-    find_min_tbt_deadline_to_meet,
     get_deadline_miss_rate_for_target_tbt_values,
-    get_request_level_deadline_miss_rate,
     get_throughput_metrics,
 )
 from etalon.metrics.request_level_metrics import RequestLevelMetrics
@@ -54,7 +52,6 @@ class MetricStore:
         self.wandb_group = metrics_config.wandb_group
         self.wandb_run_name = metrics_config.wandb_run_name
 
-        self.prefill_predictions = prefill_profiler_config.predictions
         self.use_predictions_for_ttft = prefill_profiler_config.use_predictions_for_ttft
 
         self.request_level_metrics = RequestLevelMetrics(
@@ -131,42 +128,19 @@ class MetricStore:
         else:
             self.num_completed_requests += 1
 
+        missed, total = self.request_level_metrics.put(request_metrics)
+        self.service_level_missed_deadlines += missed
+        self.service_level_total_deadlines += total
+
         for metric_name, cdf_sketch in self.summaries.items():
-            ttft_deadline = self.ttft_deadline
-            if self.use_predictions_for_ttft:
-                assert self.prefill_predictions is not None, "Predictions not found"
-                ttft_deadline = (
-                    self.prefill_predictions[request_metrics.num_total_tokens]
-                    + self.ttft_slack
-                )
             if metric_name == "tbt":
                 cdf_sketch.extend(request_metrics.inter_token_times[1:])
             elif metric_name == "deadline_miss_rate":
-                ttft_deadline = self.ttft_deadline
-                (
-                    deadline_miss_rate,
-                    missed_deadlines,
-                    total_deadlines,
-                ) = get_request_level_deadline_miss_rate(
-                    inter_token_times=request_metrics.inter_token_times,
-                    ttft_deadline=ttft_deadline,
-                    tbt_deadline=self.tbt_deadline,
-                )
-                cdf_sketch.put(deadline_miss_rate)
-                self.service_level_missed_deadlines += missed_deadlines
-                self.service_level_total_deadlines += total_deadlines
+                cdf_sketch.put(self.request_level_metrics.deadline_miss_rate[-1])
             elif metric_name == "min_tbt_deadline_to_meet":
-                cdf_sketch.put(
-                    find_min_tbt_deadline_to_meet(
-                        inter_token_times=request_metrics.inter_token_times,
-                        ttft_deadline=ttft_deadline,
-                        target_deadline_miss_rate=self.target_deadline_miss_rate,
-                    )
-                )
+                cdf_sketch.put(self.request_level_metrics.min_tbt_deadline_to_meet[-1])
             else:
                 cdf_sketch.put(getattr(request_metrics, metric_name))
-
-        self.request_level_metrics.put(request_metrics)
 
     def get_aggregated_summary(self) -> Dict[str, float]:
         return {
